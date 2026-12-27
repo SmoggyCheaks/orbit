@@ -193,6 +193,7 @@ input.title{font-size:18px;font-weight:700;background:none;border:0;padding:4px 
 .tk.q u{height:12px}.tk.h u{height:20px;background:rgba(255,255,255,.35)}.tk.m u{height:30px;background:rgba(255,255,255,.7)}
 .tk em{position:absolute;top:36px;left:50%;transform:translateX(-50%);font-style:normal;font-size:11px;font-weight:600;color:var(--dim);font-variant-numeric:tabular-nums}
 .sqc{margin-bottom:2px}.slclr{display:block;margin:12px auto 0;padding:6px 14px;font-size:13px;font-weight:600;color:var(--dim)}
+.gsync input{padding-top:7px;padding-bottom:7px}.gsync .btn,.gsync .ghost{margin-top:8px;padding-top:9px;padding-bottom:9px}.gsync .row .ghost{margin-top:0}.gsync .mt10{margin-top:6px}
 </style></head><body>
 <main id="app"></main>
 <div class="sheet-bg"></div><div id="sheet" role="dialog" aria-modal="true"></div>
@@ -235,10 +236,51 @@ const th=()=>THEMES[S.theme]||THEMES.mountain;
 const CATS=['Routines','Training','Food & body','Sleep'];
 
 const ex=(n,s=3,a=false)=>({n,s,r:'8–12',a});
-const DEF={v:3,theme:'mountain',habits:['Brush teeth (morning)','Treadmill, 1 hr at 3.2 mph','Brush teeth (night)'],
+/* SYNC-CORE start (identical in index.html and drive-backup-script.txt) */
+const bx=(n,s,a)=>({n,s:s||3,r:'8–12',a:!!a});
+const BASE={theme:'mountain',next:0,habits:['Brush teeth (morning)','Treadmill, 1 hr at 3.2 mph','Brush teeth (night)'],
  goals:{cal:1900,pro:160,bmr:2048,weight:'',sleep:8},
- plan:[{name:'Workout 1',ex:[ex('Leg press'),ex('Lat pulldown'),ex('Chest press machine'),ex('Seated row'),ex('Lateral raise'),ex('Tricep pushdown'),ex('Back extension',2),ex('Calf press',2)]},
-  {name:'Workout 2',ex:[ex('Seated leg curl'),ex('Leg extension'),ex('Shoulder press machine'),ex('Assisted pull-up',3,true),ex('Pec deck'),ex('Bicep curl machine'),ex('Ab crunch machine',2),ex('Reverse fly',2)]}],
+ plan:[{name:'Workout 1',ex:[bx('Leg press'),bx('Lat pulldown'),bx('Chest press machine'),bx('Seated row'),bx('Lateral raise'),bx('Tricep pushdown'),bx('Back extension',2),bx('Calf press',2)]},
+  {name:'Workout 2',ex:[bx('Seated leg curl'),bx('Leg extension'),bx('Shoulder press machine'),bx('Assisted pull-up',3,true),bx('Pec deck'),bx('Bicep curl machine'),bx('Ab crunch machine',2),bx('Reverse fly',2)]}]};
+const FIELDS=['cal','pro','weight','sleep'];
+/* JSON with sorted keys, so equal things compare equal */
+const canon=v=>JSON.stringify(v,(k,x)=>x&&typeof x==='object'&&!Array.isArray(x)?Object.keys(x).sort().reduce((o,i)=>(o[i]=x[i],o),{}):x);
+const hash=s=>{let h=5381;for(let i=0;i<s.length;i++)h=(h*33^s.charCodeAt(i))>>>0;return h.toString(36)};
+/* a workout is known by its start time; old ones without it get an id from their contents */
+const wid=(d,w)=>w.id||(w.t?String(w.t):'x'+hash(d+canon(w)));
+/* state -> flat map of mergeable units */
+function units(s){const u={};
+ Object.keys(BASE).forEach(k=>{if(s[k]!==undefined)u[k]=s[k]});
+ for(const n in s.lastW||{})u['l|'+n]=s.lastW[n];
+ for(const d in s.days||{}){const x=s.days[d];
+  for(const n in x.h||{})u['h|'+d+'|'+n]=x.h[n];
+  FIELDS.forEach(k=>{if(x[k]!=null)u['f|'+d+'|'+k]=x[k]});
+  (x.w||[]).forEach(w=>{const b=wid(d,w);let id=b,i=2;while(u['w|'+id])id=b+'#'+i++;u['w|'+id]={date:d,w:w}})}
+ return u}
+/* give unstamped data (saved before sync existed) a tiny stamp; untouched defaults stay at 0 */
+function seed(s,t,d){const u=units(s),m=s._m||(s._m={});let n=0;
+ for(const k in u){if(k.indexOf('w|')===0&&!u[k].w.t&&!u[k].w.id){u[k].w.id=k.slice(2);n++}
+  if(m[k]||(BASE[k]!==undefined&&canon(u[k])===canon(BASE[k])))continue;m[k]={t:t,d:d};n++}
+ return n}
+/* stamps: {t:time, d:device id, deleted?}; none counts as time 0 */
+const newer=(a,b)=>a&&b?(a.t-b.t)||(a.d>b.d?1:a.d<b.d?-1:0):a?1:b?-1:0;
+/* pure: per unit the newer stamp wins; anything only one side has is kept */
+function merge(a,b){a=a||{};b=b||{};const ua=units(a),ub=units(b),ma=a._m||{},mb=b._m||{},out={v:3,days:{},lastW:{},_m:{}};
+ const day=d=>out.days[d]||(out.days[d]={h:{},w:[]});
+ Array.from(new Set([].concat(Object.keys(ua),Object.keys(ub),Object.keys(ma),Object.keys(mb)))).sort().forEach(k=>{
+  const c=newer(ma[k],mb[k]),m=c<0?mb[k]:ma[k],x=ua[k],y=ub[k];
+  const v=c>0?x:c<0?y:x===undefined?y:y===undefined?x:canon(x)>=canon(y)?x:y;
+  if(m)out._m[k]=m;
+  if(v===undefined||(m&&m.deleted))return;
+  if(k.indexOf('|')<0)out[k]=v;
+  else if(k[0]==='l')out.lastW[k.slice(2)]=v;
+  else if(k[0]==='w')day(v.date).w.push(v.w.t||v.w.id?v.w:Object.assign({id:k.slice(2)},v.w));
+  else if(k[0]==='h')day(k.slice(2,12)).h[k.slice(13)]=v;
+  else day(k.slice(2,12))[k.slice(13)]=v});
+ for(const d in out.days)out.days[d].w.sort((p,q)=>(p.t||0)-(q.t||0));
+ return JSON.parse(JSON.stringify(out))}
+/* SYNC-CORE end */
+const DEF={v:3,theme:BASE.theme,habits:BASE.habits,goals:BASE.goals,plan:BASE.plan,
  days:{},next:0,active:null,haptics:true,lastW:{},viz:{shape:'galaxy',color:'cat',speed:4,glow:6,size:5,zoom:10,links:true,labels:true}};
 
 const MEM={};
@@ -266,7 +308,21 @@ let S=hydrate(store.get(KEY));if(DEMO&&!Object.keys(S.days).length){S=gen();stor
 let C=Object.assign({url:'',key:'',last:0,linked:false},store.get(CFG)||{});
 let view='today',sel=iso(),ptab='Overview',rng='30D',liftSel='',editR=false,calM=iso().slice(0,7),calSel=iso(),ver=0;
 const saveCfg=()=>store.set(CFG,C);
-let upT;function save(){ver++;store.set(KEY,S);if(!DEMO&&C.url&&C.linked){clearTimeout(upT);upT=setTimeout(upload,4000)}}
+/* change tracking: whatever differs from the last saved copy gets a new stamp in S._m */
+if(!C.dev){C.dev=Math.random().toString(36).slice(2,10);saveCfg()}
+const seedLocal=()=>seed(S,1+Object.keys(S.days).length,C.dev);
+if(!DEMO&&seedLocal())store.set(KEY,S);
+const snap=s=>{const u=units(s),o={};for(const k in u)o[k]=canon(u[k]);return o};
+let shadow=snap(S),changeN=0,epoch=0,upT;
+function track(){const cur=snap(S),m=S._m||(S._m={});let n=0;
+ const stamp=(k,del)=>{m[k]={t:Math.max(Date.now(),m[k]?m[k].t+1:0),d:C.dev};if(del)m[k].deleted=true;n++};
+ for(const k in cur)if(cur[k]!==shadow[k])stamp(k);
+ for(const k in shadow)if(!(k in cur))stamp(k,true);
+ shadow=cur;return n}
+/* swap in a whole new state without recording deletions */
+function replaceState(n){S=n;shadow=snap(S);epoch++;ver++;store.set(KEY,S)}
+function save(){const n=track();ver++;store.set(KEY,S);if(!n||DEMO)return;changeN++;C.dirty=true;saveCfg();
+ if(C.url&&C.linked){clearTimeout(upT);upT=setTimeout(syncNow,1500)}}
 const get=d=>S.days[d]||{h:{},w:[]};
 const day=(d=sel)=>{const x=S.days[d]||(S.days[d]={h:{},w:[]});x.h=x.h||{};x.w=x.w||[];return x};
 
@@ -715,8 +771,8 @@ function settings(){const G=S.goals,gf=(k,l,u)=>`<label class="fld"><span class=
  ${acc('goals','Goals',`${G.cal} cal · ${G.pro} g`,`<div class="grid2 flat">${gf('cal','Calories','cal')}${gf('pro','Protein','g')}${gf('bmr','BMR','cal')}${gf('weight','Goal weight','lb')}${gf('sleep','Sleep','h')}</div>`)}
  ${acc('plans','Workouts',S.plan.length+' plans',S.plan.map((p,pi)=>`<button class="kv full" data-a="sheet" data-v="plan" data-arg="${pi}"><b style="color:#fff">${esc(p.name)}</b><span class="row g6">${p.ex.length} exercises ${I('chevR','sm')}</span></button>`).join('')+`<button class="chip mt10" data-a="padd">${I('plus','sm')} New workout</button>`)}
  ${acc('haptic','Haptics',S.haptics===false?'off':'on',`<button class="tg ${S.haptics===false?'':'on'}" data-a="haptic" style="margin:0;width:100%"><span>Vibrate on taps</span><i></i></button><div class="dim sm mt10">On iPhone this needs iOS 18 or newer.</div>`)}
- ${acc('drive','Google Drive backup',C.last?'last '+new Date(C.last).toLocaleDateString():'off',`<label class="fld"><span class="eyebrow">Script link</span><input id="url" value="${esc(C.url)}" autocapitalize="off" autocorrect="off"></label><label class="fld mt10"><span class="eyebrow">Secret key</span><input id="key" type="password" value="${esc(C.key)}"></label>
-  <button class="btn full" data-a="link">Connect</button><div class="row g8 mt10"><button class="ghost flex1" style="margin:0" data-a="backup">Back up now</button><button class="ghost flex1" style="margin:0" data-a="restore">Restore</button></div>`)}
+ ${acc('drive','Google Drive sync',C.linked?'on':'off',`<div class="gsync"><label class="fld"><span class="eyebrow">Script link</span><input id="url" value="${esc(C.url)}" autocapitalize="off" autocorrect="off"></label><label class="fld mt10"><span class="eyebrow">Secret key</span><input id="key" type="password" value="${esc(C.key)}"></label>
+  <button class="btn full" data-a="link">Connect</button><div class="row g8 mt10"><button class="ghost flex1" style="margin:0" data-a="backup">Sync now</button><button class="ghost flex1" style="margin:0" data-a="restore">Use Drive copy</button></div><div class="dim sm mt10" id="syncst" style="text-align:center;margin-top:6px">${syncText()}</div></div>`)}
  ${acc('file','Backup file','',`<button class="ghost full" data-a="export">Save a backup file</button><label class="fld"><span class="eyebrow">Restore from a file</span><input type="file" id="imp" accept=".json,application/json"></label>`)}
  ${acc('danger','Reset','',`<button class="ghost full danger" style="margin:0" data-a="erase">${DEMO?'Regenerate demo data':'Erase all data'}</button>`)}
  <div class="credit">Muscle diagram: react-native-body-highlighter (MIT)</div>
@@ -742,9 +798,61 @@ function navUpdate(){const nav=$('#nav');if(!nav.querySelector('.ind'))nav.inner
 addEventListener('resize',()=>{const n=$('#nav .ind');if(n){delete n.dataset.ready;navUpdate()}});
 /* BACKUP */
 const count=s=>Object.keys(s.days||{}).length;
-async function remote(){const r=await fetch(C.url+'?key='+encodeURIComponent(C.key));const j=await r.json();if(!j.ok)throw new Error(j.error);return j.data}
-async function upload(){try{const r=await fetch(C.url,{method:'POST',body:JSON.stringify({key:C.key,data:S})});const j=await r.json();if(!j.ok)throw new Error(j.error);C.last=Date.now();saveCfg();return true}catch(e){return false}}
-function load(d){if(!d||typeof d.days!=='object'||!Array.isArray(d.habits)||!Array.isArray(d.plan))throw new Error('bad');S=hydrate(d)}
+/* SYNC */
+const LOCAL=['active','statsMode','haptics','viz'];
+const sharedOf=s=>{const o=Object.assign({},s);LOCAL.forEach(k=>delete o[k]);return o};
+const canSync=()=>!DEMO&&!!C.url&&!!C.linked;
+let running=null,again=false,fails=0,nextAt=0,syncErr='',pend=false,ptr=false;
+async function call(post){const c=new AbortController(),to=setTimeout(()=>c.abort(),30000);
+ try{let r;try{r=post?await fetch(C.url,{method:'POST',body:JSON.stringify({key:C.key,data:sharedOf(S),since:C.rev||0}),signal:c.signal})
+   :await fetch(C.url+'?key='+encodeURIComponent(C.key)+(C.rev?'&rev='+C.rev:''),{signal:c.signal,cache:'no-store'})}catch(e){e.net=true;throw e}
+  const j=await r.json();if(!j.ok)throw new Error(j.error||'bad reply');return j}finally{clearTimeout(to)}}
+/* fold Drive's state into this device; true if this device knows something Drive does not */
+function absorb(d){const was=canon(shadow),m=merge(sharedOf(S),d);Object.assign(S,m);
+ if(!(S.next<S.plan.length))S.next=0;
+ shadow=snap(S);store.set(KEY,S);
+ if(canon(shadow)!==was){ver++;pend=true}
+ return canon([snap(m),m._m])!==canon([snap(d||{}),(d||{})._m||{}])}
+async function cycle(){
+ do{again=false;const post=!!C.dirty,n=changeN,e=epoch,j=await call(post);
+  if(e!==epoch||!canSync())return;
+  C.old=!('rev' in j); /* an old script only backs up */
+  if(!C.old){const more=!j.same&&absorb(j.data);C.rev=j.rev;if(!post&&more){C.dirty=true;again=true}}
+  if(post){if(n===changeN)C.dirty=false;else again=true}
+  saveCfg()}while(again)}
+function syncNow(){if(!canSync())return Promise.resolve(false);
+ if(running){again=true;return running}
+ if(!navigator.onLine){syncErr='net';showSync();return Promise.resolve(false)}
+ running=cycle().then(()=>{const back=syncErr;syncErr='';fails=0;nextAt=0;C.synced=C.last=Date.now();saveCfg();if(back)toast('Back online · synced');return true},
+  e=>{syncErr=e.net||e.name==='AbortError'?'net':'bad';fails++;nextAt=Date.now()+Math.min(300,30*2**(fails-1))*1000;return false})
+  .then(ok=>{running=null;showSync();repaint();return ok});
+ return running}
+function syncText(){if(!C.linked)return 'Not connected';
+ if(syncErr==='net'||!navigator.onLine)return 'Offline, will sync when back online';
+ if(syncErr)return 'Sync error · check link and key';
+ if(C.old)return 'Backup only · update the Drive script to sync';
+ if(!C.synced)return 'Waiting to sync';
+ const m=Math.floor((Date.now()-C.synced)/6e4);return 'Synced · '+(m<1?'just now':m<60?m+' min ago':m<1440?Math.floor(m/60)+' h ago':Math.floor(m/1440)+' d ago')}
+function showSync(){const e=$('#syncst');if(e)e.textContent=syncText()}
+/* redraw after a sync, but never under someone's fingers */
+function uiBusy(){const a=document.activeElement;if(a&&a.matches('input:not([type=file]):not([type=checkbox]),textarea,select'))return true;
+ if(ptr||SD||LM.drag||(SH&&SH.t==='sleep'))return true;
+ return $$(SH?'#app input,#sheet input':'#app input').some(i=>!i.dataset.in&&i.type!=='file'&&i.value!==i.defaultValue)}
+function repaint(){if(!pend||uiBusy())return;pend=false;
+ const q=['#strip','#mmchips'],x=q.map(k=>$(k)?.scrollLeft);render();q.forEach((k,i)=>{const e=$(k);if(e&&x[i]!=null)e.scrollLeft=x[i]})}
+function wake(){nextAt=0;syncNow()}
+if(!DEMO){
+ setInterval(repaint,1000);
+ setInterval(()=>{showSync();if(!document.hidden&&Date.now()>=nextAt)syncNow()},15000);
+ addEventListener('online',wake);
+ addEventListener('offline',()=>{if(C.linked){syncErr='net';showSync()}});
+ document.addEventListener('visibilitychange',()=>{if(!document.hidden)wake();else if(C.dirty)syncNow()});
+ addEventListener('pointerdown',()=>ptr=true,true);
+ ['pointerup','pointercancel','blur'].forEach(t=>addEventListener(t,e=>{if(e.target===window||t!=='blur')ptr=false},true));
+}
+function load(d){if(!d||typeof d.days!=='object'||!Array.isArray(d.habits)||!Array.isArray(d.plan))throw new Error('bad');
+ const n=hydrate(d);LOCAL.forEach(k=>n[k]=S[k]);replaceState(n)}
+const unlink=()=>{C.linked=false;C.rev=0;C.dirty=false;syncErr='';saveCfg()};
 function exportFile(){C.last=Date.now();saveCfg();const f=new File([JSON.stringify(S)],'orbit-backup-'+iso()+'.json',{type:'application/json'});
  if(navigator.canShare&&navigator.canShare({files:[f]}))navigator.share({files:[f]}).catch(()=>{});else{const a=document.createElement('a');a.href=URL.createObjectURL(f);a.download=f.name;a.click()}}
 
@@ -797,18 +905,18 @@ const ACT={
  exaddgo(){const v=$('#exnew').value.trim();if(!v)return toast('Type a name first');A().ex.push(mkEx({n:v,s:3,a:isAssist(v)}));openEx=A().ex.length-1;SH=null;save();render()},
  finish(d={}){const a=A(),list=a.ex.map(e=>({n:e.n,sets:e.sets.filter(s=>s.done).map(s=>({w:+s.w||0,r:+s.r||0}))})).filter(e=>e.sets.length);
   if(!list.length)return toast('Tick at least one set first');
-  const p=S.plan[a.i],ch=p&&(p.ex.length!==a.ex.length||p.ex.some((e,k)=>e.n!==a.ex[k].n||e.s!==a.ex[k].sets.length||e.r!==a.ex[k].r));
+  const p=S.plan[a.i]&&S.plan[a.i].name===a.name?S.plan[a.i]:S.plan.find(q=>q.name===a.name)||S.plan[a.i],ch=p&&(p.ex.length!==a.ex.length||p.ex.some((e,k)=>e.n!==a.ex[k].n||e.s!==a.ex[k].sets.length||e.r!==a.ex[k].r));
   if(ch&&!d.ok)return ask({title:'Save changes to '+esc(p.name)+'?',body:'You added, removed or changed exercises or sets.',yes:'Save to plan',alt:'Just this time',no:'Back to workout',fn:()=>ACT.finish({ok:1,save:1}),altFn:()=>ACT.finish({ok:1})});
   if(ch&&d.save)p.ex=a.ex.map(e=>({n:e.n,s:e.sets.length,r:e.r,a:e.a}));
   a.ex.forEach(remember);
   const vol=list.reduce((t,e)=>t+(isAssist(e.n)?0:e.sets.reduce((u,s)=>u+s.w*s.r,0)),0),n=list.reduce((t,e)=>t+e.sets.length,0);
   day(a.date).w.push({name:a.name,ex:list,t:a.t,dur:Math.round((Date.now()-a.t)/6e4)});S.next=(a.i+1)%S.plan.length;S.active=null;
   save();view='today';sel=iso();render(true);burst(innerWidth/2,innerHeight/3,150);buzz([20,50,20,50,40]);toast(`Workout done · ${n} set${n===1?'':'s'} · ${comma(vol)} lb moved`)},
- delw(d){const dd=d.d||sel,i=+d.i,prev=SH;ask({title:'Delete this workout?',body:'It will be removed from '+fmt(dd)+'.',yes:'Delete',danger:true,fn:()=>{day(dd).w.splice(i,1);save();SH=prev;render()}})},
+ delw(d){const dd=d.d||sel,prev=SH,w=day(dd).w[+d.i];if(!w)return render();const id=wid(dd,w);ask({title:'Delete this workout?',body:'It will be removed from '+fmt(dd)+'.',yes:'Delete',danger:true,fn:()=>{const x=day(dd);x.w=x.w.filter(q=>wid(dd,q)!==id);save();SH=prev;render()}})},
  async paste(){let t='';try{t=await navigator.clipboard.readText()}catch(e){}let m=t.match(/CAL\s*([\d.]+)\s*PRO\s*([\d.]+)/i);
   if(!m){SH={t:'pastebox'};return render()}fillPaste(m)},
  pasteuse(){const m=($('#pbx').value||'').match(/CAL\s*([\d.]+)\s*PRO\s*([\d.]+)/i);if(!m)return toast('It should look like CAL 1850 PRO 140');SH=null;render();fillPaste(m)},
- savefood(){const x=day();['cal','pro','weight','sleep'].forEach(k=>{const v=num($('#f-'+k).value);if(v==null)delete x[k];else x[k]=v});save();render();burst(innerWidth/2,innerHeight/2,30);toast('Saved')},
+ savefood(){const x=day();FIELDS.forEach(k=>{const el=$('#f-'+k);if(el.value===el.defaultValue)return;const v=num(el.value);if(v==null)delete x[k];else x[k]=v});save();render();burst(innerWidth/2,innerHeight/2,30);toast('Saved')},
  theme(d){S.theme=d.v;save();render()},
  haptic(){S.haptics=S.haptics===false;save();render();tap()},
  psets(d){const e=S.plan[+d.p].ex[+d.i];e.s=clamp(e.s+ +d.s,1,8);save();render()},
@@ -816,27 +924,27 @@ const ACT={
  pexdel(d){S.plan[+d.p].ex.splice(+d.i,1);save();render()},
  pexadd(d){S.plan[+d.p].ex.push(ex('New exercise'));save();render()},
  padd(){S.plan.push({name:'Workout '+(S.plan.length+1),ex:[ex('New exercise')]});SH={t:'plan',a:S.plan.length-1};save();render()},
- pdel(d){const p=+d.p;ask({title:'Delete '+esc(S.plan[p].name)+'?',body:'Past workouts stay in your history.',yes:'Delete',danger:true,fn:()=>{S.plan.splice(p,1);S.next=S.next%S.plan.length;if(S.active&&S.active.i>=S.plan.length)S.active.i=0;save();render()}})},
- async link(){if(DEMO)return toast('Backups are off in the demo');C.url=$('#url').value.trim();C.key=$('#key').value;C.linked=false;saveCfg();
+ pdel(d){const p=+d.p,nm=S.plan[p].name;ask({title:'Delete '+esc(S.plan[p].name)+'?',body:'Past workouts stay in your history.',yes:'Delete',danger:true,fn:()=>{const q=S.plan[p]&&S.plan[p].name===nm?p:S.plan.findIndex(x=>x.name===nm);if(q<0||S.plan.length<2)return render();S.plan.splice(q,1);S.next=S.next%S.plan.length;if(S.active&&S.active.i>=S.plan.length)S.active.i=0;save();render()}})},
+ async link(){if(DEMO)return toast('Backups are off in the demo');C.url=$('#url').value.trim();C.key=$('#key').value;C.linked=false;C.rev=0;C.old=false;C.synced=0;syncErr='';fails=0;epoch++;saveCfg();
   if(!/^https:\/\/script\.google\.com\//.test(C.url))return toast('That is not a script link');
-  try{const d=await remote();if(d&&count(d)>count(S))return ask({title:'Drive has more history',body:'Drive has more days logged than this phone. Restore from Drive?',yes:'Restore from Drive',fn:async()=>{load(d);C.linked=true;saveCfg();save();render();toast((await upload())?'Restored and connected':'Restored')}});
-   C.linked=true;saveCfg();toast((await upload())?'Connected and backed up':'Connected, but the backup failed');render()}catch(e){toast('Could not connect. Check link and key.')}},
- async backup(){if(DEMO)return toast('Backups are off in the demo');if(!C.url||!C.linked)return exportFile();toast((await upload())?'Backed up to Drive':'Backup failed. Are you online?');render()},
- async restore(){if(DEMO)return toast('Backups are off in the demo');try{const d=await remote();if(!d)return toast('No backup in Drive yet');ask({title:'Restore from Drive?',body:'This replaces everything on this phone with the Drive backup.',yes:'Replace',danger:true,fn:()=>{load(d);C.linked=true;saveCfg();save();render();toast('Restored')}})}catch(e){toast('Restore failed. Check link and key.')}},
+  try{const j=await call(false);if('rev' in j&&j.data)absorb(j.data);C.linked=true;C.dirty=true;saveCfg();const ok=await syncNow();
+   toast(!ok?'Connected, but the sync failed':C.old?'Backing up. Update the script to sync.':'Connected and synced');pend=false;render()}catch(e){toast('Could not connect. Check link and key.')}},
+ async backup(){if(DEMO)return toast('Backups are off in the demo');if(!C.url||!C.linked)return exportFile();C.dirty=true;nextAt=0;const ok=await syncNow();toast(ok?'Synced with Drive':'Sync failed. Are you online?');pend=false;render()},
+ async restore(){if(DEMO)return toast('Backups are off in the demo');try{C.rev=0;const j=await call(false),d=j.data;if(!d)return toast('No backup in Drive yet');ask({title:'Replace this device with Drive?',body:'Everything logged on this device is replaced by the Drive copy.',yes:'Replace',danger:true,fn:()=>{load(d);C.linked=true;C.rev=j.rev||0;C.dirty=false;saveCfg();render();toast('Replaced with Drive')}})}catch(e){toast('Restore failed. Check link and key.')}},
  export(){if(DEMO)return toast('Backups are off in the demo');exportFile()},
- erase(){if(DEMO){S=gen();save();view='today';return render(true)}ask({title:'Erase everything?',body:'All routines, workouts and logs on this phone will be deleted. This cannot be undone without a backup.',yes:'Erase everything',danger:true,fn:()=>{S=hydrate({v:3});save();view='today';render(true)}})}
+ erase(){if(DEMO){replaceState(gen());view='today';return render(true)}ask({title:'Erase everything?',body:C.linked?'All routines, workouts and logs on this phone will be deleted and sync turned off here. Drive and your other devices keep their copy.':'All routines, workouts and logs on this phone will be deleted. This cannot be undone without a backup.',yes:'Erase everything',danger:true,fn:()=>{unlink();replaceState(hydrate({v:3}));view='today';render(true)}})}
 };
 const INP={
  sv(el){const i=+el.dataset.i,e=A().ex[i],k=el.dataset.k;setVal(e,+el.dataset.j,k,num(el.value)??'');remember(e);save();e.sets.forEach((x,q)=>{const n=document.querySelector(`input[data-in=sv][data-i="${i}"][data-j="${q}"][data-k="${k}"]`);if(n&&n!==el)n.value=x[k]})},
- hname(el){const i=+el.dataset.i,old=S.habits[i],nv=el.value.trim();if(!nv||nv===old||S.habits.includes(nv))return render();S.habits[i]=nv;Object.values(S.days).forEach(d=>{if(d.h&&old in d.h){d.h[nv]=d.h[old];delete d.h[old]}});save();render()},
+ hname(el){const old=el.defaultValue,i=S.habits.indexOf(old),nv=el.value.trim();if(i<0||!nv||nv===old||S.habits.includes(nv))return render();S.habits[i]=nv;Object.values(S.days).forEach(d=>{if(d.h&&old in d.h){d.h[nv]=d.h[old];delete d.h[old]}});save();render()},
  goal(el){const k=el.dataset.k;S.goals[k]=k==='weight'?(num(el.value)??''):(num(el.value)??DEF.goals[k]);save()},
- pname(el){S.plan[+el.dataset.p].name=el.value.trim()||'Workout';save()},
- pexn(el){const e=S.plan[+el.dataset.p].ex[+el.dataset.i];e.n=el.value.trim()||'Exercise';e.a=isAssist(e.n);save()},
+ pname(el){const p=S.plan[+el.dataset.p];if(!p)return render();p.name=el.value.trim()||'Workout';save()},
+ pexn(el){const p=S.plan[+el.dataset.p],e=p&&(p.ex.find(x=>x.n===el.defaultValue)||p.ex[+el.dataset.i]);if(!e)return render();el.defaultValue=el.value;e.n=el.value.trim()||'Exercise';e.a=isAssist(e.n);save()},
  lift(el){liftSel=el.value;render()}};
 const STRONG=new Set(['htog','set','finish','haptic','mmnop']);
 document.addEventListener('click',e=>{if(e.target===HL||(HL&&HL.contains(e.target)))return;if(Date.now()-noClick<350){e.stopPropagation();return}if(e.target.classList.contains('sheet-bg')){tap();return ACT.close()}const b=e.target.closest('[data-a]');if(b&&!b.disabled&&ACT[b.dataset.a]){if(!STRONG.has(b.dataset.a))tap();ACT[b.dataset.a](b.dataset,b)}});
 document.addEventListener('change',async e=>{const t=e.target;if(t.dataset.in&&INP[t.dataset.in])INP[t.dataset.in](t);
- if(t.id==='imp'&&t.files[0]){try{const d=JSON.parse(await t.files[0].text());ask({title:'Restore this file?',body:'This replaces everything on this phone with the file.',yes:'Replace',danger:true,fn:()=>{load(d);save();render();toast('Restored')}})}catch(x){toast('That file did not work')}}});
+ if(t.id==='imp'&&t.files[0]){try{const d=JSON.parse(await t.files[0].text());ask({title:'Restore this file?',body:'This replaces everything on this phone with the file.'+(C.linked?' Sync turns off; tap Connect to merge with Drive again.':''),yes:'Replace',danger:true,fn:()=>{load(d);unlink();if(seedLocal()){shadow=snap(S);store.set(KEY,S)}render();toast('Restored')}})}catch(x){toast('That file did not work')}}});
 document.addEventListener('input',e=>{const t=e.target;if(t.dataset&&t.dataset.in==='sv'&&A()){const x=A().ex[+t.dataset.i];if(x){x.sets[+t.dataset.j][t.dataset.k]=num(t.value)??'';store.set(KEY,S)}}});
 document.addEventListener('keydown',e=>{if(e.key==='Enter'&&e.target.id==='hnew')ACT.hadd();if(e.key==='Escape'&&SH)ACT.close()});
 let lmQ=0,SD=null,noClick=0;
@@ -858,5 +966,6 @@ addEventListener('resize',()=>{if(LM.cv)lmInit();if($('#mm')){mmSize(false);mmLi
 document.addEventListener('visibilitychange',()=>{if(!document.hidden&&view==='today'){sel=iso();render()}});
 if(!DEMO&&'serviceWorker'in navigator)navigator.serviceWorker.register('sw.js').catch(()=>{});
 render(true);
+syncNow();
 
 </script></body></html>
